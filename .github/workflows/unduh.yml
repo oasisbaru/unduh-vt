@@ -19,7 +19,8 @@ jobs:
       SKIP_IDS: ${{ secrets.SKIP_IDS }}
       TT_COOKIES: ${{ secrets.TIKTOK_COOKIES_1 }}
       RCLONE_CONF: ${{ secrets.RCLONE_CONFIG }}
-      MAKS: "10"        # video per akun sekali jalan
+      MAKS: "5"         # video per akun per giliran
+      AKUN_PER_JALAN: "10"
       BATAS_ATAS: "200" # berhenti kalau antrean di Drive segini
       BATAS_BAWAH: "30" # lanjut lagi kalau tinggal segini
     steps:
@@ -42,7 +43,7 @@ jobs:
           rclone lsf drive:TikTok-YouTube > /dev/null 2>&1 || { echo "Folder TikTok-YouTube tidak terbaca, cek RCLONE_CONFIG"; exit 1; }
 
           rclone mkdir drive:unduh-vt-state
-          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt -q
+          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt --include giliran.txt -q
           touch diunduh.txt
           for id in $SKIP_IDS; do echo "tiktok $id"; done >> diunduh.txt
           sort -u -o diunduh.txt diunduh.txt
@@ -65,24 +66,37 @@ jobs:
             fi
           fi
 
+          tandai_penuh() {
+            date -u > penuh.txt
+            rclone copyto penuh.txt drive:unduh-vt-state/penuh.txt -q
+            echo "Antrean penuh"
+          }
+
+          # Mulai dari akun setelah yang terakhir diproses
+          read -ra akun <<< "$(echo $TT_USERS)"
+          total=${#akun[@]}
+          mulai=0
+          terakhir=$(cat giliran.txt 2>/dev/null || true)
+          for i in "${!akun[@]}"; do
+            [[ "${akun[$i]}" == "$terakhir" ]] && mulai=$(( (i + 1) % total ))
+          done
+          jatah=$(( total < AKUN_PER_JALAN ? total : AKUN_PER_JALAN ))
+
           gagal=0
-          nomor=0
-          for user in $TT_USERS; do
+          for (( k = 0; k < jatah; k++ )); do
             [[ -f penuh.txt ]] && break
-            nomor=$((nomor + 1))
+            (( SECONDS < 1800 )) || { echo "Waktu hampir habis, lanjut di jalan berikutnya"; break; }
+            i=$(( (mulai + k) % total ))
+            user=${akun[$i]}
+            nomor=$(( i + 1 ))
             sisa=$(( BATAS_ATAS - $(antrean) ))
-            if (( sisa <= 0 )); then
-              date -u > penuh.txt
-              rclone copyto penuh.txt drive:unduh-vt-state/penuh.txt -q
-              echo "Antrean penuh"
-              break
-            fi
+            if (( sisa <= 0 )); then tandai_penuh; break; fi
             maks=$(( sisa < MAKS ? sisa : MAKS ))
 
             rm -rf video && mkdir video
             kode=0
             # Keluaran yt-dlp disembunyikan karena log repo publik
-            yt-dlp "${cookies[@]}" \
+            timeout 600 yt-dlp "${cookies[@]}" \
               --download-archive diunduh.txt \
               --playlist-reverse --max-downloads "$maks" --ignore-errors \
               --match-filters "vcodec!=none" \
@@ -104,6 +118,8 @@ jobs:
               jumlah=$((jumlah + 1))
             done
             rclone copyto diunduh.txt drive:unduh-vt-state/diunduh.txt -q
+            printf '%s\n' "$user" > giliran.txt
+            rclone copyto giliran.txt drive:unduh-vt-state/giliran.txt -q
 
             error=$(grep -c '^ERROR' ytdlp.log || true)
             echo "Akun $nomor: $jumlah video, $error error (kode $kode)"
@@ -111,6 +127,7 @@ jobs:
               | sed -E "s#https?://[^ ]+#[url]#g; s/[0-9]{15,22}/[id]/g; s/${user//./\\.}/[akun]/gI" || true
             # Gagal hanya kalau tidak dapat apa-apa dan ada masalah
             if (( jumlah == 0 && kode != 0 && kode != 101 )); then gagal=1; fi
+            if (( $(antrean) >= BATAS_ATAS )); then tandai_penuh; fi
           done
 
           date -u > terakhir.txt
