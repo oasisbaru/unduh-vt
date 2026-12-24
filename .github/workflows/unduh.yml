@@ -44,7 +44,7 @@ jobs:
           rclone lsf drive:TikTok-YouTube > /dev/null 2>&1 || { echo "Folder TikTok-YouTube tidak terbaca, cek RCLONE_CONFIG"; exit 1; }
 
           rclone mkdir drive:unduh-vt-state
-          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt --include giliran.txt --include akun.txt --include foto.txt -q
+          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt --include giliran.txt --include akun.txt --include foto.txt --include cookies1.txt --include cookies2.txt -q
           touch diunduh.txt foto.txt
           for id in $SKIP_IDS; do echo "tiktok $id"; done >> diunduh.txt
           sort -u -o diunduh.txt diunduh.txt
@@ -54,8 +54,14 @@ jobs:
           for n in 1 2; do
             isi=$TT_COOKIES
             (( n == 1 )) || isi=$TT_COOKIES2
-            [[ -n "$isi" ]] || continue
-            printf '%s\n' "$isi" > "cookies$n.txt"
+            # File di Drive didahulukan, secret GitHub jadi cadangan
+            if [[ -s "cookies$n.txt" ]]; then
+              sed -i 's/\r$//' "cookies$n.txt"
+            elif [[ -n "$isi" ]]; then
+              printf '%s\n' "$isi" > "cookies$n.txt"
+            else
+              continue
+            fi
             slot+=("$n")
             habis=$(awk -F'\t' '$6=="sessionid"{print int($5); exit}' "cookies$n.txt")
             kini=$(date +%s)
