@@ -43,8 +43,8 @@ jobs:
           rclone lsf drive:TikTok-YouTube > /dev/null 2>&1 || { echo "Folder TikTok-YouTube tidak terbaca, cek RCLONE_CONFIG"; exit 1; }
 
           rclone mkdir drive:unduh-vt-state
-          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt --include giliran.txt --include akun.txt -q
-          touch diunduh.txt
+          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt --include giliran.txt --include akun.txt --include foto.txt -q
+          touch diunduh.txt foto.txt
           for id in $SKIP_IDS; do echo "tiktok $id"; done >> diunduh.txt
           sort -u -o diunduh.txt diunduh.txt
 
@@ -110,7 +110,7 @@ jobs:
             sejak=${sejak_akun[$user]:--}
             [[ "$sejak" == "-" ]] || filter=(--dateafter "$sejak")
 
-            rm -rf video && mkdir video
+            rm -rf video info.tsv && mkdir video && touch info.tsv
             kode=0
             # Keluaran yt-dlp disembunyikan karena log repo publik
             timeout 600 yt-dlp "${cookies[@]}" "${filter[@]}" \
@@ -120,8 +120,32 @@ jobs:
               -f "b[format_id!=download]/b" -S "res,br" \
               --sleep-interval 5 --max-sleep-interval 15 \
               --write-description \
+              --print-to-file $'pre_process:%(id)s\t%(upload_date)s\t%(formats.:.vcodec)j\t%(description)j' info.tsv \
               -o "video/${user}_%(id)s.%(ext)s" \
               "https://www.tiktok.com/@${user}" > ytdlp.log 2>&1 || kode=$?
+
+            # Catat postingan foto (formatnya hanya audio)
+            python3 - "$user" "$sejak" <<'PY'
+          import json, sys
+          user, since = sys.argv[1:]
+          seen = {l.split('\t')[1] for l in open('foto.txt', encoding='utf-8') if '\t' in l}
+          with open('foto.txt', 'a', encoding='utf-8') as out:
+              for line in open('info.tsv', encoding='utf-8'):
+                  try:
+                      vid, date, codecs, desc = line.rstrip('\n').split('\t', 3)
+                      codecs = json.loads(codecs)
+                  except ValueError:
+                      continue
+                  if vid in seen or not codecs or any(c != 'none' for c in codecs) or (since != '-' and date < since):
+                      continue
+                  try:
+                      desc = ' '.join(str(json.loads(desc)).split())[:200]
+                  except ValueError:
+                      desc = ''
+                  out.write('\t'.join([user, vid, date, desc]) + '\n')
+                  seen.add(vid)
+          PY
+            rclone copyto foto.txt drive:unduh-vt-state/foto.txt -q
 
             jumlah=0
             for f in video/*.mp4; do
