@@ -37,13 +37,13 @@ jobs:
           set -euo pipefail
           umask 077
           cd "$RUNNER_TEMP"
-          [[ -n "$TT_USERS" && -n "$RCLONE_CONF" ]] || { echo "Secret TIKTOK_USERS atau RCLONE_CONFIG kosong"; exit 1; }
+          [[ -n "$RCLONE_CONF" ]] || { echo "Secret RCLONE_CONFIG kosong"; exit 1; }
           printf '%s\n' "$RCLONE_CONF" > rclone.conf
           export RCLONE_CONFIG="$PWD/rclone.conf"
           rclone lsf drive:TikTok-YouTube > /dev/null 2>&1 || { echo "Folder TikTok-YouTube tidak terbaca, cek RCLONE_CONFIG"; exit 1; }
 
           rclone mkdir drive:unduh-vt-state
-          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt --include giliran.txt -q
+          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt --include giliran.txt --include akun.txt -q
           touch diunduh.txt
           for id in $SKIP_IDS; do echo "tiktok $id"; done >> diunduh.txt
           sort -u -o diunduh.txt diunduh.txt
@@ -73,7 +73,18 @@ jobs:
           }
 
           # Mulai dari akun setelah yang terakhir diproses
-          read -ra akun <<< "$(echo $TT_USERS)"
+          # Daftar akun dari web (akun.txt), kalau belum ada pakai secret
+          akun=()
+          declare -A folder_akun sejak_akun
+          if [[ -f akun.txt ]]; then
+            while IFS=$'\t' read -r u f s; do
+              [[ -n "$u" ]] || continue
+              akun+=("$u"); folder_akun[$u]=$f; sejak_akun[$u]=$s
+            done < akun.txt
+          else
+            read -ra akun <<< "$(echo $TT_USERS)"
+            (( ${#akun[@]} )) || { echo "Daftar akun kosong"; exit 1; }
+          fi
           total=${#akun[@]}
           mulai=0
           terakhir=$(cat giliran.txt 2>/dev/null || true)
@@ -94,10 +105,15 @@ jobs:
             if (( sisa <= 0 )); then tandai_penuh; break; fi
             maks=$(( sisa < MAKS ? sisa : MAKS ))
 
+            folder=${folder_akun[$user]:-$user}
+            filter=()
+            sejak=${sejak_akun[$user]:--}
+            [[ "$sejak" == "-" ]] || filter=(--dateafter "$sejak")
+
             rm -rf video && mkdir video
             kode=0
             # Keluaran yt-dlp disembunyikan karena log repo publik
-            timeout 600 yt-dlp "${cookies[@]}" \
+            timeout 600 yt-dlp "${cookies[@]}" "${filter[@]}" \
               --download-archive diunduh.txt \
               --playlist-reverse --max-downloads "$maks" --ignore-errors \
               --match-filters "vcodec!=none" \
@@ -113,7 +129,7 @@ jobs:
               desc="${f%.mp4}.description"
               caption=""
               [[ -f "$desc" ]] && caption="$(cat "$desc")"
-              rclone copyto "$f" "drive:TikTok-YouTube/${user}/$(basename "$f")" \
+              rclone copyto "$f" "drive:TikTok-YouTube/${folder}/$(basename "$f")" \
                 -M --metadata-set "description=$caption" -q > rclone.log 2>&1 \
                 || { echo "Gagal menyimpan ke Drive"; exit 1; }
               jumlah=$((jumlah + 1))
