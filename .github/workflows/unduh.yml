@@ -20,7 +20,7 @@ jobs:
       TT_COOKIES: ${{ secrets.TIKTOK_COOKIES_1 }}
       RCLONE_CONF: ${{ secrets.RCLONE_CONFIG }}
       MAKS: "10"        # video per akun sekali jalan
-      BATAS_ATAS: "170" # berhenti kalau antrean di Drive segini
+      BATAS_ATAS: "200" # berhenti kalau antrean di Drive segini
       BATAS_BAWAH: "30" # lanjut lagi kalau tinggal segini
     steps:
       - name: Pasang alat
