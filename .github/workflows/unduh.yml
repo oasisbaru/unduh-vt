@@ -83,6 +83,7 @@ jobs:
           jatah=$(( total < AKUN_PER_JALAN ? total : AKUN_PER_JALAN ))
 
           gagal=0
+          daftar_gagal=()
           for (( k = 0; k < jatah; k++ )); do
             [[ -f penuh.txt ]] && break
             (( SECONDS < 1800 )) || { echo "Waktu hampir habis, lanjut di jalan berikutnya"; break; }
@@ -126,10 +127,13 @@ jobs:
             grep '^ERROR' ytdlp.log | head -n 3 \
               | sed -E "s#https?://[^ ]+#[url]#g; s/[0-9]{15,22}/[id]/g; s/${user//./\\.}/[akun]/gI" || true
             # Gagal hanya kalau tidak dapat apa-apa dan ada masalah
-            if (( jumlah == 0 && kode != 0 && kode != 101 )); then gagal=1; fi
+            if (( jumlah == 0 && kode != 0 && kode != 101 )); then gagal=1; daftar_gagal+=("$user"); fi
             if (( $(antrean) >= BATAS_ATAS )); then tandai_penuh; fi
           done
 
+          # Dibaca Apps Script untuk notifikasi Telegram (disimpan di Drive, bukan di log)
+          echo "${daftar_gagal[*]}" > gagal.txt
+          rclone copyto gagal.txt drive:unduh-vt-state/gagal.txt -q
           date -u > terakhir.txt
           rclone copyto terakhir.txt drive:unduh-vt-state/terakhir.txt -q
           exit "$gagal"
