@@ -18,6 +18,7 @@ jobs:
       TT_USERS: ${{ secrets.TIKTOK_USERS }}
       SKIP_IDS: ${{ secrets.SKIP_IDS }}
       TT_COOKIES: ${{ secrets.TIKTOK_COOKIES_1 }}
+      TT_COOKIES2: ${{ secrets.TIKTOK_COOKIES_2 }}
       RCLONE_CONF: ${{ secrets.RCLONE_CONFIG }}
       MAKS: "5"         # video per akun per giliran
       AKUN_PER_JALAN: "10"
@@ -48,11 +49,21 @@ jobs:
           for id in $SKIP_IDS; do echo "tiktok $id"; done >> diunduh.txt
           sort -u -o diunduh.txt diunduh.txt
 
-          cookies=()
-          if [[ -n "$TT_COOKIES" ]]; then
-            printf '%s\n' "$TT_COOKIES" > cookies.txt
-            cookies=(--cookies cookies.txt)
-          fi
+          slot=()
+          status=([1]=kosong [2]=kosong)
+          for n in 1 2; do
+            isi=$TT_COOKIES
+            (( n == 1 )) || isi=$TT_COOKIES2
+            [[ -n "$isi" ]] || continue
+            printf '%s\n' "$isi" > "cookies$n.txt"
+            slot+=("$n")
+            habis=$(awk -F'\t' '$6=="sessionid"{print int($5); exit}' "cookies$n.txt")
+            kini=$(date +%s)
+            if [[ -z "$habis" ]]; then status[$n]=tanpa-sesi
+            elif (( habis > 0 && habis < kini )); then status[$n]=kedaluwarsa
+            elif (( habis > 0 && habis < kini + 604800 )); then status[$n]=segera
+            else status[$n]=ok; fi
+          done
 
           antrean() { rclone lsf -R --files-only --include "*.mp4" drive:TikTok-YouTube | wc -l; }
 
@@ -111,6 +122,12 @@ jobs:
             [[ "$sejak" == "-" ]] || filter=(--dateafter "$sejak")
 
             rm -rf video info.tsv && mkdir video && touch info.tsv
+            coba=("${slot[@]}")
+            (( ${#coba[@]} )) || coba=(0)
+            # Kalau slot pertama gagal total, coba slot berikutnya
+            for c in "${coba[@]}"; do
+            cookies=()
+            (( c == 0 )) || cookies=(--cookies "cookies$c.txt")
             kode=0
             # Keluaran yt-dlp disembunyikan karena log repo publik
             timeout 600 yt-dlp "${cookies[@]}" "${filter[@]}" \
@@ -123,6 +140,10 @@ jobs:
               --print-to-file $'pre_process:%(id)s\t%(upload_date)s\t%(formats.:.vcodec)j\t%(description)j' info.tsv \
               -o "video/${user}_%(id)s.%(ext)s" \
               "https://www.tiktok.com/@${user}" > ytdlp.log 2>&1 || kode=$?
+            if (( c > 0 )) && [[ ${status[$c]} == ok ]] && grep -qiE '^ERROR.*(log ?in|cookies)' ytdlp.log; then status[$c]=cek; fi
+            compgen -G 'video/*.mp4' > /dev/null && break
+            (( kode != 0 && kode != 101 && SECONDS < 1800 )) || break
+            done
 
             # Catat postingan foto (formatnya hanya audio)
             python3 - "$user" "$sejak" <<'PY'
@@ -174,6 +195,8 @@ jobs:
           # Dibaca Apps Script untuk notifikasi Telegram (disimpan di Drive, bukan di log)
           echo "${daftar_gagal[*]}" > gagal.txt
           rclone copyto gagal.txt drive:unduh-vt-state/gagal.txt -q
+          printf '%s\n' "$GITHUB_REPOSITORY" "1 ${status[1]}" "2 ${status[2]}" > cookies-status.txt
+          rclone copyto cookies-status.txt drive:unduh-vt-state/cookies-status.txt -q
           date -u > terakhir.txt
           rclone copyto terakhir.txt drive:unduh-vt-state/terakhir.txt -q
           exit "$gagal"
