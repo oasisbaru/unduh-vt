@@ -1,7 +1,9 @@
 name: unduh
 
 on:
-  workflow_dispatch:          # tes: hanya jalan manual
+  schedule:
+    - cron: '17 11,23 * * *'   # sekitar 18.17 dan 06.17 WIB
+  workflow_dispatch:
 
 permissions: {}
 
@@ -11,13 +13,15 @@ concurrency:
 jobs:
   unduh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
-      TT_USER: ${{ secrets.TIKTOK_USER }}
+      TT_USERS: ${{ secrets.TIKTOK_USERS }}
       SKIP_IDS: ${{ secrets.SKIP_IDS }}
       TT_COOKIES: ${{ secrets.TIKTOK_COOKIES_1 }}
       RCLONE_CONF: ${{ secrets.RCLONE_CONFIG }}
-      MAKS: "2"               # jumlah video per tes
+      MAKS: "10"        # video per akun sekali jalan
+      BATAS_ATAS: "170" # berhenti kalau antrean di Drive segini
+      BATAS_BAWAH: "30" # lanjut lagi kalau tinggal segini
     steps:
       - name: Pasang alat
         run: |
@@ -32,16 +36,13 @@ jobs:
           set -euo pipefail
           umask 077
           cd "$RUNNER_TEMP"
-          [[ -n "$TT_USER" && -n "$RCLONE_CONF" ]] || { echo "Secret TIKTOK_USER atau RCLONE_CONFIG kosong"; exit 1; }
+          [[ -n "$TT_USERS" && -n "$RCLONE_CONF" ]] || { echo "Secret TIKTOK_USERS atau RCLONE_CONFIG kosong"; exit 1; }
           printf '%s\n' "$RCLONE_CONF" > rclone.conf
           export RCLONE_CONFIG="$PWD/rclone.conf"
-
-          # Folder induk harus sudah ada, supaya tidak terbentuk folder kembar
           rclone lsf drive:TikTok-YouTube > /dev/null 2>&1 || { echo "Folder TikTok-YouTube tidak terbaca, cek RCLONE_CONFIG"; exit 1; }
 
-          # Catatan ID yang sudah diambil (disimpan di Drive)
           rclone mkdir drive:unduh-vt-state
-          rclone copy drive:unduh-vt-state . --include diunduh.txt -q
+          rclone copy drive:unduh-vt-state . --include diunduh.txt --include penuh.txt -q
           touch diunduh.txt
           for id in $SKIP_IDS; do echo "tiktok $id"; done >> diunduh.txt
           sort -u -o diunduh.txt diunduh.txt
@@ -52,37 +53,66 @@ jobs:
             cookies=(--cookies cookies.txt)
           fi
 
-          mkdir video
-          kode=0
-          # Semua keluaran yt-dlp disembunyikan karena log repo publik
-          yt-dlp "${cookies[@]}" \
-            --download-archive diunduh.txt \
-            --playlist-reverse --max-downloads "$MAKS" --ignore-errors \
-            --match-filters "vcodec!=none" \
-            -f "b[format_id!=download]/b" -S "res,br" \
-            --sleep-interval 5 --max-sleep-interval 15 \
-            --write-description \
-            -o "video/${TT_USER}_%(id)s.%(ext)s" \
-            "https://www.tiktok.com/@${TT_USER}" > ytdlp.log 2>&1 || kode=$?
+          antrean() { rclone lsf -R --files-only --include "*.mp4" drive:TikTok-YouTube | wc -l; }
 
-          jumlah=0
-          for f in video/*.mp4; do
-            [[ -e "$f" ]] || continue
-            desc="${f%.mp4}.description"
-            caption=""
-            [[ -f "$desc" ]] && caption="$(cat "$desc")"
-            rclone copyto "$f" "drive:TikTok-YouTube/${TT_USER}/$(basename "$f")" \
-              -M --metadata-set "description=$caption" -q > rclone.log 2>&1 \
-              || { echo "Gagal menyimpan ke Drive"; exit 1; }
-            jumlah=$((jumlah + 1))
+          # Sekali penuh, tunggu sampai antrean turun ke batas bawah
+          if [[ -f penuh.txt ]]; then
+            if (( $(antrean) > BATAS_BAWAH )); then
+              echo "Antrean masih penuh, unduhan dilewati"
+            else
+              rclone deletefile drive:unduh-vt-state/penuh.txt -q
+              rm penuh.txt
+            fi
+          fi
+
+          gagal=0
+          nomor=0
+          for user in $TT_USERS; do
+            [[ -f penuh.txt ]] && break
+            nomor=$((nomor + 1))
+            sisa=$(( BATAS_ATAS - $(antrean) ))
+            if (( sisa <= 0 )); then
+              date -u > penuh.txt
+              rclone copyto penuh.txt drive:unduh-vt-state/penuh.txt -q
+              echo "Antrean penuh"
+              break
+            fi
+            maks=$(( sisa < MAKS ? sisa : MAKS ))
+
+            rm -rf video && mkdir video
+            kode=0
+            # Keluaran yt-dlp disembunyikan karena log repo publik
+            yt-dlp "${cookies[@]}" \
+              --download-archive diunduh.txt \
+              --playlist-reverse --max-downloads "$maks" --ignore-errors \
+              --match-filters "vcodec!=none" \
+              -f "b[format_id!=download]/b" -S "res,br" \
+              --sleep-interval 5 --max-sleep-interval 15 \
+              --write-description \
+              -o "video/${user}_%(id)s.%(ext)s" \
+              "https://www.tiktok.com/@${user}" > ytdlp.log 2>&1 || kode=$?
+
+            jumlah=0
+            for f in video/*.mp4; do
+              [[ -e "$f" ]] || continue
+              desc="${f%.mp4}.description"
+              caption=""
+              [[ -f "$desc" ]] && caption="$(cat "$desc")"
+              rclone copyto "$f" "drive:TikTok-YouTube/${user}/$(basename "$f")" \
+                -M --metadata-set "description=$caption" -q > rclone.log 2>&1 \
+                || { echo "Gagal menyimpan ke Drive"; exit 1; }
+              jumlah=$((jumlah + 1))
+            done
+            rclone copyto diunduh.txt drive:unduh-vt-state/diunduh.txt -q
+
+            error=$(grep -c '^ERROR' ytdlp.log || true)
+            echo "Akun $nomor: $jumlah video, $error error (kode $kode)"
+            grep '^ERROR' ytdlp.log | head -n 3 \
+              | sed -E "s#https?://[^ ]+#[url]#g; s/[0-9]{15,22}/[id]/g; s/${user//./\\.}/[akun]/gI" || true
+            # Gagal hanya kalau tidak dapat apa-apa dan ada masalah
+            if (( jumlah == 0 && kode != 0 && kode != 101 )); then gagal=1; fi
           done
 
-          # Disimpan hanya setelah semua video masuk Drive
-          rclone copyto diunduh.txt drive:unduh-vt-state/diunduh.txt -q
-
-          echo "Video masuk Drive: $jumlah (kode yt-dlp: $kode)"
-          echo "Jumlah error: $(grep -c '^ERROR' ytdlp.log || true)"
-          # Pesan error disensor: tanpa link, ID, dan username
-          grep '^ERROR' ytdlp.log | head -n 5 \
-            | sed -E "s#https?://[^ ]+#[url]#g; s/[0-9]{15,22}/[id]/g; s/${TT_USER//./\\.}/[akun]/gI" || true
-          (( jumlah > 0 )) || exit 1
+          date -u > terakhir.txt
+          rclone copyto terakhir.txt drive:unduh-vt-state/terakhir.txt -q
+          exit "$gagal"
